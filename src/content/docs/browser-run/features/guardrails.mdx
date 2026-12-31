@@ -230,12 +230,25 @@ export async function verifyGuardrails(env: Env) {
 
 </TypeScriptExample>
 
-A blocked request returns a `403` response with these headers:
+A blocked HTTP or HTTPS request returns a proxy-generated `403` response (`content-type: text/plain; charset=utf-8`) with the body `Host '<hostname>' denied due to guardrails policy` and these headers:
 
-| Header                       | Value              | Meaning                                 |
-| ---------------------------- | ------------------ | --------------------------------------- |
-| `cf-mitigated`               | `guardrails`       | Confirms guardrails blocked the request |
-| `cf-brapi-guardrails-reason` | `not-in-allowlist` | Requested hostname was not permitted    |
+| Header                       | Value              | Meaning                                  |
+| ---------------------------- | ------------------ | ---------------------------------------- |
+| `cf-mitigated`               | `guardrails`       | Indicates guardrails blocked the request |
+| `cf-brapi-guardrails-reason` | `not-in-allowlist` | Requested hostname was not permitted     |
+
+Because the session's egress proxy returns a standard `403` response without contacting the origin, response-stage CDP `Fetch.requestPaused` events expose the `403` status, both headers, and the full proxy-generated body (via `Fetch.getResponseBody`).
+
+:::note[Allowed origins and guardrail headers]
+Browser Run does not currently strip `cf-mitigated` or `cf-brapi-guardrails-reason` from upstream responses returned by allowed origins. If you need to confirm that a `403` came from guardrails rather than an allowed origin, check the requested hostname against your allowlist as well.
+:::
+
+## Proxy enforcement and CDP behavior
+
+Guardrails are enforced by the session's egress proxy outside Chrome, independently of CDP connection or `Fetch` interception state:
+
+- **Before `Fetch` is enabled, across new targets, and after CDP disconnect:** Every HTTP, HTTPS, and WebSocket request from Chrome traverses the egress proxy, so session guardrails remain enforced at all times. When a CDP client disconnects, Chrome automatically resumes any requests paused by `Fetch` (and new targets such as popups, iframes, or service workers can send requests unless the client uses `Target.setAutoAttach` with `waitForDebuggerOnStart: true`). Any custom client-side approval logic in your CDP `Fetch` handler stops on disconnect, but resumed requests and new-target requests are still blocked by the proxy if their hostname is not permitted.
+- **Upstream TLS errors:** Because the egress proxy terminates Chrome's TLS connection and verifies the destination certificate upstream, Chrome never sees the origin's certificate. Upstream TLS verification failures — including certificate hostname mismatches — surface over CDP as `net::ERR_CONNECTION_RESET` (for example, `errorText: "net::ERR_CONNECTION_RESET"` in `Network.loadingFailed` or `responseErrorReason: "ConnectionReset"` in `Fetch.requestPaused`), rather than `net::ERR_CERT_*`, and are not distinguishable over CDP from other upstream connection failures.
 
 ## Use guardrails with Live View
 
